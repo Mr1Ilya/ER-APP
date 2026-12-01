@@ -39,10 +39,14 @@
 				</ButtonStyled>
 				<ButtonStyled>
 					<a
-						:href="`https://modrinth.com/mod/${route.params.id}/version/${route.params.version}`"
+						:href="
+							project?.source === 'curseforge'
+								? `${project.cf_url}/files/${route.params.version}`
+								: `https://modrinth.com/mod/${route.params.id}/version/${route.params.version}`
+						"
 						rel="external"
 					>
-						Modrinth website
+						{{ project?.source === 'curseforge' ? 'CurseForge website' : 'Modrinth website' }}
 						<ExternalIcon />
 					</a>
 				</ButtonStyled>

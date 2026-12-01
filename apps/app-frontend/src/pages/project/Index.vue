@@ -31,7 +31,15 @@
 				:organization="organization"
 				:members="members"
 				:org-link="(slug) => `https://modrinth.com/organization/${slug}`"
-				:user-link="(username) => `https://modrinth.com/user/${username}`"
+				:user-link="
+					(username) => {
+						if (data?.source === 'curseforge') {
+							const found = members.find((m) => m.user?.username === username)
+							return found?.user?.external_url || `https://www.curseforge.com/members/${encodeURIComponent(username)}`
+						}
+						return `https://modrinth.com/user/${username}`
+					}
+				"
 				link-target="_blank"
 				class="project-sidebar-section"
 			/>
@@ -166,7 +174,10 @@
 									},
 									{
 										id: 'open-in-browser',
-										link: `https://modrinth.com/${data.project_type}/${data.slug}`,
+										link:
+											data.source === 'curseforge'
+												? data.cf_url
+												: `https://modrinth.com/${data.project_type}/${data.slug}`,
 										external: true,
 									},
 									{
@@ -314,6 +325,7 @@ import {
 	get_version,
 	get_version_many,
 } from '@/helpers/cache.js'
+import { getCurseForgeProjectBundle, installCurseForgeModpack } from '@/helpers/curseforge'
 import { process_listener } from '@/helpers/events'
 import {
 	get as getInstance,
@@ -568,6 +580,33 @@ function handleAddServerToInstance() {
 }
 
 async function fetchProjectData() {
+	const rawId = String(route.params.id || '')
+	if (rawId.startsWith('cf-')) {
+		const modId = Number(rawId.slice(3))
+		const [bundle, cats] = await Promise.all([
+			getCurseForgeProjectBundle(modId).catch(handleError),
+			get_categories().catch(handleError),
+		])
+		if (!bundle) {
+			handleError('Error loading project')
+			return
+		}
+		projectV3.value = null
+		isServerProject.value = false
+		serverStatusOnline.value = false
+		organization.value = null
+		instance.value = null
+		instanceProjects.value = null
+		installed.value = false
+		installedVersion.value = null
+		data.value = bundle.project
+		versions.value = bundle.versions
+		members.value = bundle.members
+		categories.value = cats || []
+		breadcrumbs.setName('Project', data.value.title)
+		return
+	}
+
 	const [project, projectV3Result] = await Promise.all([
 		get_project(route.params.id, 'must_revalidate').catch(handleError),
 		get_project_v3(route.params.id, 'must_revalidate').catch(handleError),
@@ -699,6 +738,34 @@ watch(
 )
 
 async function install(version) {
+	if (data.value?.source === 'curseforge') {
+		const targetVersion =
+			(version ? versions.value.find((v) => v.id === version) : versions.value[0]) ||
+			versions.value[0]
+		if (!targetVersion) {
+			handleError('No CurseForge version available')
+			return
+		}
+		installing.value = true
+		try {
+			const profile = await installCurseForgeModpack({
+				name: data.value.title,
+				modId: data.value.cf_mod_id,
+				fileId: Number(targetVersion.id),
+				downloadUrl: targetVersion.files?.[0]?.url || undefined,
+				iconUrl: data.value.icon_url || undefined,
+			})
+			if (profile) {
+				router.push(`/instance/${encodeURIComponent(profile)}`)
+			}
+		} catch (err) {
+			handleError(err)
+		} finally {
+			installing.value = false
+		}
+		return
+	}
+
 	if (serverProjectInstallContext.value && data.value) {
 		if (serverProjectSelected.value) {
 			serverInstallContent.removeQueuedServerInstall(data.value.id)
@@ -792,11 +859,17 @@ const handleOptionsClick = (args) => {
 			install(null)
 			break
 		case 'open_link':
-			openUrl(`https://modrinth.com/${args.item.project_type}/${args.item.slug}`)
+			openUrl(
+				args.item.source === 'curseforge'
+					? args.item.cf_url
+					: `https://modrinth.com/${args.item.project_type}/${args.item.slug}`,
+			)
 			break
 		case 'copy_link':
 			navigator.clipboard.writeText(
-				`https://modrinth.com/${args.item.project_type}/${args.item.slug}`,
+				args.item.source === 'curseforge'
+					? args.item.cf_url
+					: `https://modrinth.com/${args.item.project_type}/${args.item.slug}`,
 			)
 			break
 	}

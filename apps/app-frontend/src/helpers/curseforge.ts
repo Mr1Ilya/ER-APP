@@ -13,6 +13,30 @@ export interface CurseForgeModItem {
 	slug: string
 	summary: string
 	downloadCount: number
+	thumbsUpCount?: number
+	dateCreated?: string
+	dateModified?: string
+	dateReleased?: string
+	links?: {
+		websiteUrl?: string | null
+		wikiUrl?: string | null
+		issuesUrl?: string | null
+		sourceUrl?: string | null
+	}
+	categories?: {
+		id: number
+		name: string
+		iconUrl?: string
+		url?: string
+	}[]
+	screenshots?: {
+		id: number
+		modId: number
+		title?: string
+		description?: string
+		thumbnailUrl?: string
+		url?: string
+	}[]
 	logo?: {
 		id: number
 		title: string
@@ -39,6 +63,8 @@ export interface CurseForgeFileItem {
 	fileName: string
 	fileDate: string
 	fileLength: number
+	downloadCount?: number
+	releaseType?: number
 	downloadUrl: string | null
 	gameVersions: string[]
 }
@@ -383,4 +409,158 @@ export async function installCurseForgeModpack(options: InstallCurseForgeModpack
 
 	onProgress?.('Сборка CurseForge успешно установлена!')
 	return instanceId
+}
+
+export async function getCurseForgeProjectBundle(modId: number) {
+	const [mod, description, files] = await Promise.all([
+		getCurseForgeModDetails(modId),
+		getCurseForgeDescription(modId),
+		getCurseForgeModpackFiles(modId),
+	])
+
+	if (!mod) {
+		return null
+	}
+
+	const knownLoaders = new Set(['fabric', 'forge', 'neoforge', 'quilt'])
+	const loadersSet = new Set<string>()
+	const gameVersionsSet = new Set<string>()
+
+	const mappedVersions = files.map((file) => {
+		const rawGameVersions = file.gameVersions || []
+		const fileLoaders = rawGameVersions
+			.map((v) => v.toLowerCase())
+			.filter((v) => knownLoaders.has(v))
+		const fileGameVersions = rawGameVersions.filter((v) => /^\d+\.\d+/.test(v))
+
+		for (const l of fileLoaders) loadersSet.add(l)
+		for (const gv of fileGameVersions) gameVersionsSet.add(gv)
+
+		const resolvedUrl =
+			file.downloadUrl ||
+			`https://mediafilez.forgecdn.net/files/${Math.floor(file.id / 1000)}/${file.id % 1000}/${encodeURIComponent(file.fileName)}`
+
+		return {
+			id: String(file.id),
+			project_id: `cf-${mod.id}`,
+			author_id: mod.authors?.[0] ? String(mod.authors[0].id) : '',
+			featured: false,
+			name: file.displayName || file.fileName,
+			version_number: file.displayName || file.fileName,
+			changelog: null,
+			changelog_url: null,
+			date_published: file.fileDate || new Date().toISOString(),
+			downloads: file.downloadCount ?? 0,
+			version_type:
+				file.releaseType === 2 ? 'beta' : file.releaseType === 3 ? 'alpha' : 'release',
+			status: 'listed',
+			requested_status: null,
+			files: [
+				{
+					hashes: {},
+					url: resolvedUrl,
+					filename: file.fileName,
+					primary: true,
+					size: file.fileLength || 0,
+					file_type: null,
+				},
+			],
+			dependencies: [],
+			game_versions: fileGameVersions,
+			loaders: fileLoaders,
+		}
+	})
+
+	if (loadersSet.size === 0 && mod.latestFilesIndexes) {
+		for (const idx of mod.latestFilesIndexes) {
+			if (idx.gameVersion) gameVersionsSet.add(idx.gameVersion)
+			if (idx.modLoader === 1) loadersSet.add('forge')
+			else if (idx.modLoader === 4) loadersSet.add('fabric')
+			else if (idx.modLoader === 5) loadersSet.add('quilt')
+			else if (idx.modLoader === 6) loadersSet.add('neoforge')
+		}
+	}
+
+	const cfUrl =
+		mod.links?.websiteUrl || `https://www.curseforge.com/minecraft/modpacks/${mod.slug}`
+
+	const project = {
+		id: `cf-${mod.id}`,
+		slug: mod.slug,
+		project_type: 'modpack',
+		team: `cf-team-${mod.id}`,
+		title: mod.name,
+		description: mod.summary || '',
+		body: description || `<p>${mod.summary || ''}</p>`,
+		body_url: null,
+		published: mod.dateCreated || mod.dateReleased || new Date().toISOString(),
+		updated: mod.dateModified || mod.dateReleased || new Date().toISOString(),
+		approved: mod.dateCreated || new Date().toISOString(),
+		queued: null,
+		status: 'approved',
+		requested_status: null,
+		moderator_message: null,
+		license: {
+			id: 'curseforge',
+			name: 'CurseForge',
+			url: cfUrl,
+		},
+		client_side: 'required',
+		server_side: 'optional',
+		downloads: mod.downloadCount ?? 0,
+		followers: mod.thumbsUpCount ?? 0,
+		categories: (mod.categories || []).map((c) => c.name.toLowerCase()),
+		additional_categories: [],
+		loaders: Array.from(loadersSet),
+		game_versions: Array.from(gameVersionsSet),
+		versions: mappedVersions.map((v) => v.id),
+		icon_url: mod.logo?.url || mod.logo?.thumbnailUrl || null,
+		issues_url: mod.links?.issuesUrl || null,
+		source_url: mod.links?.sourceUrl || null,
+		wiki_url: mod.links?.wikiUrl || null,
+		discord_url: null,
+		donation_urls: [],
+		gallery: (mod.screenshots || [])
+			.filter((s) => s.url || s.thumbnailUrl)
+			.map((s, idx) => ({
+				url: s.url || s.thumbnailUrl || '',
+				raw_url: s.url || s.thumbnailUrl || '',
+				featured: idx === 0,
+				title: s.title || '',
+				description: s.description || '',
+				created: mod.dateModified || mod.dateCreated || new Date().toISOString(),
+				ordering: idx,
+			})),
+		color: null,
+		thread_id: null,
+		monetization_status: 'monetized',
+		source: 'curseforge',
+		cf_mod_id: mod.id,
+		cf_url: cfUrl,
+	}
+
+	const members = (mod.authors || []).map((a, idx) => ({
+		team_id: `cf-team-${mod.id}`,
+		user: {
+			id: String(a.id),
+			username: a.name,
+			name: a.name,
+			avatar_url: null,
+			bio: null,
+			created: new Date().toISOString(),
+			role: idx === 0 ? 'Owner' : 'Author',
+			external_url: a.url || `https://www.curseforge.com/members/${encodeURIComponent(a.name)}`,
+		},
+		role: idx === 0 ? 'Owner' : 'Author',
+		permissions: null,
+		accepted: true,
+		payouts_split: null,
+		ordering: idx,
+	}))
+
+	return {
+		project,
+		versions: mappedVersions,
+		members,
+	}
 }

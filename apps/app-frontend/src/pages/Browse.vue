@@ -1138,17 +1138,10 @@ provideBrowseManager({
 	tags,
 	projectType,
 	...searchState,
-	getProjectLink: (result: any) => {
-		if (result.source === 'curseforge') {
-			return () => {
-				cfModalRef.value?.open(result)
-			}
-		}
-		return {
-			path: `/project/${result.project_id ?? result.slug}`,
-			query: getProjectBrowseQuery(),
-		}
-	},
+	getProjectLink: (result: any) => ({
+		path: `/project/${result.project_id ?? result.slug}`,
+		query: getProjectBrowseQuery(),
+	}),
 	getServerProjectLink: (result: Labrinth.Search.v3.ResultSearchProject) => ({
 		path: `/project/${result.slug ?? result.project_id}`,
 		query: getProjectBrowseQuery(),

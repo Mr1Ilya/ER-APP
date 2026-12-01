@@ -1,12 +1,10 @@
-use super::content::get_projects;
 use crate::server_address::ServerAddress;
 use crate::state::{
     Credentials, InstanceLink, ProcessMetadata, Settings, State,
 };
-use crate::util::fetch;
+use crate::util::fetch::{self, INSECURE_REQWEST_CLIENT};
 use crate::util::io::IOError;
 use serde_json::json;
-use std::collections::HashMap;
 use std::time::Duration;
 use tokio::process::Command;
 use tracing::{info, warn};
@@ -222,6 +220,78 @@ pub async fn kill(instance_id: &str) -> crate::Result<()> {
     Ok(())
 }
 
+async fn resolve_endrage_credentials(
+    pool: &sqlx::SqlitePool,
+) -> crate::Result<Option<(String, String)>> {
+    let is_endrage = |c: &Credentials| {
+        c.refresh_token == "endrage" || c.access_token.starts_with("endrage:")
+    };
+
+    if let Some(active) = Credentials::get_active(pool).await?
+        && is_endrage(&active)
+    {
+        let token = active
+            .access_token
+            .strip_prefix("endrage:")
+            .unwrap_or(&active.access_token)
+            .to_string();
+        if !token.is_empty() {
+            return Ok(Some((active.offline_profile.id.to_string(), token)));
+        }
+    }
+
+    let all = Credentials::get_all(pool).await?;
+    for (_, cred) in all {
+        if is_endrage(&cred) {
+            let token = cred
+                .access_token
+                .strip_prefix("endrage:")
+                .unwrap_or(&cred.access_token)
+                .to_string();
+            if !token.is_empty() {
+                return Ok(Some((cred.offline_profile.id.to_string(), token)));
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+async fn send_endrage_playtime(
+    token: &str,
+    seconds: u64,
+    game_version: &str,
+    loader: &str,
+    instance_name: &str,
+    session_id: String,
+) -> crate::Result<()> {
+    let payload = json!({
+        "seconds": seconds,
+        "game_version": game_version,
+        "loader": loader,
+        "instance_name": instance_name,
+        "session_id": session_id,
+    });
+
+    let resp = INSECURE_REQWEST_CLIENT
+        .post("https://api.end-rage.ru/api/analytics/playtime")
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&payload)
+        .send()
+        .await?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(crate::ErrorKind::OtherError(format!(
+            "EndRage playtime analytics returned {status}: {text}"
+        ))
+        .into());
+    }
+
+    Ok(())
+}
+
 #[tracing::instrument]
 pub async fn try_update_playtime_by_instance_id(
     instance_id: &str,
@@ -238,51 +308,57 @@ pub async fn try_update_playtime_by_instance_id(
                 "Tried to update playtime for nonexistent instance {instance_id}!"
             ))
         })?;
-    let updated_recent_playtime = context.instance.recent_time_played;
-    let res = if updated_recent_playtime > 0 {
-        let modrinth_pack_version_id = match &context.link {
-            InstanceLink::ModrinthModpack { version_id, .. }
-            | InstanceLink::ServerProjectModpack {
-                content_version_id: version_id,
-                ..
-            }
-            | InstanceLink::ImportedModpack {
-                version_id: Some(version_id),
-                ..
-            } => Some(version_id.clone()),
-            InstanceLink::Unmanaged
-            | InstanceLink::ServerProject { .. }
-            | InstanceLink::ModrinthHosting { .. }
-            | InstanceLink::ImportedModpack { .. }
-            | InstanceLink::SharedInstance { .. } => None,
-        };
-        let playtime_update_json = json!({
-            "seconds": updated_recent_playtime,
-            "loader": context.applied_content_set.loader.as_str(),
-            "game_version": &context.applied_content_set.game_version,
-            "parent": modrinth_pack_version_id,
-        });
-        let mut hashmap: HashMap<String, serde_json::Value> = HashMap::new();
 
-        for (_, project) in get_projects(instance_id, None).await? {
-            if let Some(metadata) = project.metadata {
-                hashmap
-                    .insert(metadata.version_id, playtime_update_json.clone());
-            }
-        }
-
-        fetch::post_json(
-            concat!(env!("MODRINTH_API_BASE_URL"), "analytics/playtime"),
-            serde_json::to_value(hashmap)?,
-            &state.api_semaphore,
-            &state.pool,
-        )
-        .await
-    } else {
-        Ok(())
+    let Some((user_uuid, token)) =
+        resolve_endrage_credentials(&state.pool).await?
+    else {
+        return Ok(());
     };
 
-    if res.is_ok() {
+    let game_version = &context.applied_content_set.game_version;
+    let loader = context.applied_content_set.loader.as_str();
+    let instance_name = &context.instance.name;
+
+    if context.instance.submitted_time_played > 0 {
+        let sync_dir = state.directories.caches_dir().join("endrage_playtime_sync");
+        let safe_id: String = context
+            .instance
+            .id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        let marker_path = sync_dir.join(format!("{user_uuid}_{safe_id}.done"));
+        if !tokio::fs::try_exists(&marker_path).await.unwrap_or(false) {
+            let legacy_session_id = format!("legacy-{}-{}", user_uuid, context.instance.id);
+            if send_endrage_playtime(
+                &token,
+                context.instance.submitted_time_played,
+                game_version,
+                loader,
+                instance_name,
+                legacy_session_id,
+            )
+            .await
+            .is_ok()
+            {
+                let _ = tokio::fs::create_dir_all(&sync_dir).await;
+                let _ = tokio::fs::write(&marker_path, b"1").await;
+            }
+        }
+    }
+
+    let updated_recent_playtime = context.instance.recent_time_played;
+    if updated_recent_playtime > 0 {
+        send_endrage_playtime(
+            &token,
+            updated_recent_playtime,
+            game_version,
+            loader,
+            instance_name,
+            uuid::Uuid::new_v4().to_string(),
+        )
+        .await?;
+
         crate::state::instances::commands::mark_instance_playtime_submitted(
             &context.instance.id,
             updated_recent_playtime,
@@ -291,5 +367,5 @@ pub async fn try_update_playtime_by_instance_id(
         .await?;
     }
 
-    res
+    Ok(())
 }

@@ -50,7 +50,11 @@
 					<a
 						v-else
 						v-tooltip="`Open in browser`"
-						:href="`https://modrinth.com/${project.project_type}/${project.slug}/version/${version.id}`"
+						:href="
+							project.source === 'curseforge'
+								? `${project.cf_url}/files/${version.id}`
+								: `https://modrinth.com/${project.project_type}/${project.slug}/version/${version.id}`
+						"
 						target="_blank"
 					>
 						<ExternalIcon />
