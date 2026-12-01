@@ -581,7 +581,7 @@ function handleAddServerToInstance() {
 
 async function fetchProjectData() {
 	const rawId = String(route.params.id || '')
-	if (rawId.startsWith('cf-')) {
+	if (rawId.startsWith('cf-') || rawId.startsWith('cf_')) {
 		const modId = Number(rawId.slice(3))
 		const [bundle, cats] = await Promise.all([
 			getCurseForgeProjectBundle(modId).catch(handleError),
