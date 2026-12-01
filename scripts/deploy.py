@@ -139,9 +139,9 @@ def main():
     pub_date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     notes = (
         f"EndRage APP v{version}:\n"
+        "- Исправлена загрузка страницы проекта CurseForge (поддержка префиксов cf_ и cf-)\n"
         "- Единая страница проекта для CurseForge и Modrinth (описание, версии, галерея, сайдбар, установка)\n"
-        "- Аналитика времени игры переключена на EndRage API для Итогов года\n"
-        "- Разовая синхронизация накопленного времени игры для авторизованных пользователей EndRage"
+        "- Аналитика времени игры для Итогов года на EndRage API"
     )
 
     latest_data = {
