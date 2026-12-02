@@ -220,6 +220,19 @@ def main():
 
     if release_info:
         release_id = release_info["id"]
+        patch_payload = json.dumps({
+            "name": f"EndRage APP v{version}",
+            "body": notes
+        }).encode("utf-8")
+        patch_headers = dict(headers)
+        patch_headers["Content-Type"] = "application/json"
+        try:
+            p_req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/{release_id}", data=patch_payload, headers=patch_headers, method="PATCH")
+            with urllib.request.urlopen(p_req):
+                log(f"Updated GitHub Release metadata for v{version}")
+        except Exception as e:
+            log(f"Failed to update GitHub Release metadata: {e}")
+
         existing_assets = {a["name"]: a["id"] for a in release_info.get("assets", [])}
         gh_assets = {
             zip_name: zip_path,
